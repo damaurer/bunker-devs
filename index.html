@@ -796,7 +796,7 @@ function ejectAll(b,hpMul){
   g.x=(f%MW+0.5)*TILE+(Math.random()-0.5)*10; g.y=((f/MW|0)+0.5)*TILE+(Math.random()-0.5)*10;
   g.gone=false; g.ord=null; g.path=null; g.tgtId=0; g.chasing=false;
   if(hpMul) g.hp=Math.max(1,g.hp*hpMul);
-  G.ents.push(g); EM.set(g.id,g);
+  if(!G.ents.includes(g)) G.ents.push(g); EM.set(g.id,g);
  }
  b.gar=[];
 }
@@ -839,6 +839,7 @@ function startSell(b){
 function finishSell(b){
  const D=BLD[b.t];
  G.credits[b.team]+=b.sellVal||0;
+ ejectAll(b);
  b.gone=true; needBlk=true;
  if(b.team===P){
   PART.push({k:'text',x:bcx(b),y:bcy(b),t:0,dur:1.5,s:'+'+(b.sellVal||0)+' ☕',col:'#e8b86a',vy:-20});
@@ -879,7 +880,7 @@ function enterBunker(u,b){
 function captureBld(u,b){
  const old=b.team;
  ejectAll(b,0.8);
- b.team=u.team; b.queue=[]; b.prog=0; b.rally=-1; b.lastHit=-99;
+ b.team=u.team; b.queue=[]; b.prog=0; b.rally=-1; b.lastHit=-99; b.sellT=null; b.sellVal=0; b.repairing=false; b.focus=0;
  u.gone=true; SEL.delete(u.id);
  needBlk=true;
  for(let i=0;i<10;i++) PART.push({k:'text',x:bcx(b)+(Math.random()-0.5)*40,y:bcy(b)+(Math.random()-0.5)*30,t:-i*0.05,dur:1,s:Math.random()<0.5?'1':'0',col:'#4cd17a',vy:-30});
@@ -1000,7 +1001,7 @@ function updUnit(u,dt){
  const o=u.ord;
  if(o&&(o.type==='enter'||o.type==='capture')){
   const b=EM.get(o.id);
-  const ok=b&&b.hp>0&&b.k==='b'&&(o.type==='enter'?(b.team===u.team&&BLD[b.t].garrison&&b.gar.length<BLD[b.t].garrison):(foe(b.team,u.team)&&!BLD[b.t].wall));
+  const ok=b&&b.hp>0&&b.k==='b'&&(o.type==='enter'?(b.team===u.team&&b.sellT==null&&BLD[b.t].garrison&&b.gar.length<BLD[b.t].garrison):(foe(b.team,u.team)&&!BLD[b.t].wall));
   if(!ok){u.ord=null;u.path=null;return;}
   const db=distTo(u,b);
   if(db<TILE||(!u.path&&db<TILE*1.75)){ if(o.type==='enter') enterBunker(u,b); else if(facOf(b.team)==='retro'){ u.ord=null; u.path=null; if(u.team===P) msg('📼 Retro-Admins sind immun gegen Hacker – kein Internetanschluss.'); } else captureBld(u,b); return; }
@@ -1015,7 +1016,7 @@ function updUnit(u,dt){
   return;
  }
  let t=u.tgtId?EM.get(u.tgtId):null;
- if(t&&(t.hp<=0||ally(t.team,u.team)||(u.team===P&&!seenBy(P,t)))){t=null;u.tgtId=0;}
+ if(!t||t.hp<=0||ally(t.team,u.team)||(u.team===P&&!seenBy(P,t))){t=null;u.tgtId=0;}
  if(o&&o.type==='attack'){
   const ot=EM.get(o.id);
   if(!ot||ot.hp<=0||ally(ot.team,u.team)||(u.team===P&&!seenBy(P,ot))){u.ord=null;u.path=null;} else t=ot;
@@ -1249,12 +1250,16 @@ const AI_STEPS=['usv','kueche','buero','usv','lager','FAC','firewall','usv','rad
 function aiSpot(t,hq,team){
  const cx=hq.tx+1, cy=hq.ty+1, dirx=Math.sign(MW/2-cx), diry=Math.sign(MH/2-cy), def=!!BLD[t].range;
  let best=null,bs=1e9;
- for(let y=cy-13;y<=cy+13;y++)for(let x=cx-13;x<=cx+13;x++){
-  if(!canPlace(team,t,x,y,1)) continue;
-  const dd=Math.hypot(x-cx,y-cy);
-  let s=dd+Math.random()*2;
-  if(def) s=Math.abs(dd-8)-((x-cx)*dirx+(y-cy)*diry)*0.35+Math.random()*2.5;
-  if(s<bs){bs=s;best={x,y};}
+ // Erst mit einem Feld Abstand suchen; ist die Basis zu eng (z. B. zwischen Kantinentischen), notfalls ohne Abstand
+ for(const margin of [1,0]){
+  for(let y=cy-13;y<=cy+13;y++)for(let x=cx-13;x<=cx+13;x++){
+   if(!canPlace(team,t,x,y,margin)) continue;
+   const dd=Math.hypot(x-cx,y-cy);
+   let s=dd+Math.random()*2;
+   if(def) s=Math.abs(dd-8)-((x-cx)*dirx+(y-cy)*diry)*0.35+Math.random()*2.5;
+   if(s<bs){bs=s;best={x,y};}
+  }
+  if(best) break;
  }
  return best;
 }
@@ -1411,14 +1416,16 @@ function slotColors(slots){
  return slots.map((s,i)=>{ if(i===0) return '#3fa7ff'; const pool=s.team===slots[0].team?allyC:foeC; let c=pool[(s.team===slots[0].team?a++:f++)%pool.length]; if(used.has(c)) c=COLORS.find(x=>!used.has(x))||c; used.add(c); return c; });
 }
 function makePlayers(slots){
- let ai=0, al=0; const cols=slotColors(slots);
+ let ai=0, al=0; const cols=slotColors(slots), used=new Set();
  return slots.map((s,i)=>{
   let name;
   if(i===0) name='Du';
   else if(s.team===slots[0].team) name=ALLY_NAMES[al++%ALLY_NAMES.length];
   else name=ENEMY_NAMES[ai++%ENEMY_NAMES.length];
   const fac=(s.fac??(i?-1:0))>=0?FACS[s.fac??0].id:FACS[(Math.random()*FACS.length)|0].id;
-  if(i>0&&fac!=='std'){ const pool=FAC_NAMES[fac]; name=pool[(i+((Math.random()*4)|0))%pool.length]; }
+  if(i>0&&fac!=='std'){ const pool=FAC_NAMES[fac], k0=i+((Math.random()*4)|0); name=pool[k0%pool.length]; for(let k=1;k<pool.length&&used.has(name);k++) name=pool[(k0+k)%pool.length]; }
+  if(used.has(name)) name=(s.team===slots[0].team?ALLY_NAMES:ENEMY_NAMES).find(n=>!used.has(n))||name+' '+(i+1);
+  used.add(name);
   return {name,color:cols[i],team:s.team,diff:s.diff,fac,alive:true,kills:0,lost:0};
  });
 }
@@ -1433,7 +1440,7 @@ function newGame(){
  G={v:3,map:def.id,seed:menuSeed,spots,players,time:0,credits:players.map((p,i)=>i===P?3000:AI_START[p.diff]),nextId:1,ents:[],fields:m.fields,
     cons:players.map(()=>({t:null,prog:0,ready:false})),
     ai:players.map(p=>aiInit(p.diff)),agg:AGG_SEL,lastAlert:-99,lastPowMsg:-99,over:false};
- EXPL.fill(0); EM.clear(); SEL.clear(); PROJ=[]; PART=[]; GROUPS={}; PLACE=null; AMOVE=false;
+ EXPL.fill(0); EM.clear(); SEL.clear(); PROJ=[]; PART=[]; GROUPS={}; PLACE=null; AMOVE=false; BMODE=null; RALLY=false; BOXMODE=false; drag=null;
  players.forEach((p,i)=>addBld(i,'hq',m.bases[i].x,m.bases[i].y,9));
  rebuildBlk();
  players.forEach((p,i)=>{ const b=m.bases[i], cx=b.x+1.5, cy=b.y+1.5, dx=MW/2-cx, dy=MH/2-cy, d=Math.hypot(dx,dy)||1;
@@ -1524,7 +1531,7 @@ function loadGame(){
   alloc(m.w,m.h); THEME=def; TERR=m.terr; FIELD0=m.fields;
   EXPL.set(s.expl); cam=s.cam||{x:0,y:0}; if(!s.cam||!s.cam.iso){ const hq=s.ents.find(e=>e.team===0&&e.k==='b'); cam={x:0,y:0}; if(hq) setTimeout(()=>centerOn((hq.tx+1)*TILE,(hq.ty+1)*TILE),0); } delete s.expl; delete s.cam;
   G=s; EM.clear(); for(const e of G.ents) EM.set(e.id,e);
-  SEL.clear(); PROJ=[]; PART=[]; GROUPS={}; PLACE=null; AMOVE=false;
+  SEL.clear(); PROJ=[]; PART=[]; GROUPS={}; PLACE=null; AMOVE=false; BMODE=null; RALLY=false; BOXMODE=false; drag=null;
   rebuildBlk(); computePower(); computeVis(); buildTerrain();
   return true;
  }catch(e){ console.error(e); return false; }
@@ -2512,8 +2519,8 @@ function drawMiniBuf(){
  }
  const radar=hasBld(P,'radar')&&!LOWP[P];
  for(const e of G.ents){
-  if(!seenBy(P,e)) continue;
-  if(e.k==='u'&&!ally(e.team,P)&&!VIS[tileOf(e)]&&!radar) continue;
+  if(e.k==='b'){ if(!seenBy(P,e)) continue; }
+  else if(!ally(e.team,P)&&!VIS[tileOf(e)]&&!radar) continue;
   c.fillStyle=pcol(e.team);
   if(e.k==='b'){const D=BLD[e.t]; c.fillRect(e.tx*2,e.ty*2,D.w*2,D.h*2);}
   else c.fillRect(Math.floor(e.x/TILE*2)-1,Math.floor(e.y/TILE*2)-1,3,3);
@@ -2695,6 +2702,7 @@ function updUI(){
   b.style.setProperty('--p',prog); b.classList.toggle('busy',n>0);
   const bd=b.querySelector('.badge'); bd.textContent=n; bd.style.display=n?'block':'none';
  }
+ for(const id of [...SEL]){ const e=EM.get(id); if(e&&e.hp>0&&e.k==='u'&&!ally(e.team,P)&&!VIS[tileOf(e)]) SEL.delete(id); }
  const sel=[...SEL].map(id=>EM.get(id)).filter(e=>e&&e.hp>0);
  const info=document.getElementById('info');
  let showUnload=false, showUpg=false, upgOk=false;

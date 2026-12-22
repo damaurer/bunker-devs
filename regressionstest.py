@@ -9,6 +9,7 @@ Spielt im Zeitraffer ohne Rendering (update(1/60) in einer Schleife) und prüft:
   3. kein Praktikant bleibt hängen
   4. Hacker, Bunker, Drohne, Laser, Heilung funktionieren
   5. Speichern und Laden
+  5b. früher behobene Fehler (Abschnitt 3c)
   6. die KI greift den Menschen an (Zeitpunkt des ersten Treffers)
 Exit-Code 0 = alles grün.
 """
@@ -206,6 +207,39 @@ with sync_playwright() as p:
     check(r['immune'], 'Retro-Admins immun gegen Hacker')
     check(all(r['aiFacBld']) and not errs, f"KI baut Fraktionsgebäude {r['aiFacBld']} {errs[:2]}")
     ctx.close()
+
+    print('3c) Behobene Fehler (dürfen nicht wiederkommen)')
+    pg, errs = new_page(b, 4242)
+    start(pg, 0, 0)
+    r = pg.evaluate("""() => { const o={};
+      // Ziel, das es nicht mehr gibt (tot oder im Bunker), wird vergessen
+      const hq=G.ents.find(e=>e.t==='hq'&&e.team===P);
+      const u=spawnNear(P,'junior',idx(hq.tx+1,hq.ty-3)); u.tgtId=987654; update(1/60); o.stale=u.tgtId===0;
+      // Bunker im Abriss verschluckt keine Einheiten
+      const bk=addBld(P,'bunker',hq.tx+5,hq.ty-4,9); rebuildBlk();
+      const g=spawnNear(P,'junior',idx(hq.tx+5,hq.ty-2)); g.ord={type:'enter',id:bk.id}; startSell(bk);
+      for(let s=0;s<60*4;s++) update(1/60); o.sellKeeps=G.ents.includes(g)&&!g.gone;
+      // KI findet auch in enger Basis einen Bauplatz (notfalls ohne Abstand)
+      const eh=G.ents.find(e=>e.t==='hq'&&e.team===1), oc=canPlace;
+      window.canPlace=(a,t,x,y,m)=>m?false:oc(a,t,x,y,m); o.aiSpot=!!aiSpot('lager',eh,1); window.canPlace=oc;
+      // Spielernamen sind eindeutig
+      o.names=true; for(let k=0;k<60;k++){ const ns=makePlayers([0,1,2,3,4,5,6,7].map(t=>({team:t,diff:1,fac:t?-1:0}))).map(q=>q.name); if(new Set(ns).size<ns.length) o.names=false; }
+      // Abriss-Modus wird nicht ins nächste Spiel mitgenommen
+      BMODE='sell'; saveGame(true); o.modeReset=loadGame()&&BMODE===null;
+      // Monitoring-Zentrale zeigt Gegner auf der Minikarte auch im Nebel
+      const en=spawnNear(1,'chair',idx(MW>>1,MH>>1)); computeVis(); computePower();
+      const px=()=>{ drawMiniBuf(); const d=miniBuf.getContext('2d').getImageData(Math.floor(en.x/TILE*2),Math.floor(en.y/TILE*2),1,1).data; return d[0]+d[1]+d[2]; };
+      o.hidden=!VIS[tileOf(en)]&&!EXPL[tileOf(en)]&&px()===0;
+      addBld(P,'usv',1,1,9); addBld(P,'usv',3,1,9); addBld(P,'radar',5,1,9); computePower();
+      o.radar=!LOWP[P]&&px()>0;
+      return o; }""")
+    check(r['stale'], 'Einheit vergisst ein Ziel, das es nicht mehr gibt')
+    check(r['sellKeeps'], 'Bunker im Abriss verschluckt keine Einheiten')
+    check(r['aiSpot'], 'KI findet Bauplatz auch ohne freien Rand')
+    check(r['names'], 'Spielernamen sind eindeutig')
+    check(r['modeReset'], 'Abriss-Modus wird beim Laden zurückgesetzt')
+    check(r['hidden'] and r['radar'] and not errs, f"Monitoring-Zentrale zeigt Gegner im Nebel auf der Minikarte {r['hidden']}/{r['radar']} {errs[:2]}")
+    pg.close()
 
     print('4) KI greift an (1 gegen 1, mittel)')
     for agg, limit in [(1, 5.0), (2, 3.5), (3, 2.5)]:
